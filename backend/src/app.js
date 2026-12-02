@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import eventRouter from "./routes/event-routes.js";
+import authRouter from "./routes/auth-routes.js";
 
 const app = express();
 
@@ -11,6 +12,7 @@ app.get("/health", (req, res) => {
   res.json({ status: "ok", student: "2311012827" });
 });
 
+app.use("/auth", authRouter);
 app.use("/events", eventRouter);
 
 app.use((err, req, res, next) => {
