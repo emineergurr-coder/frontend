@@ -5,7 +5,27 @@ import authRouter from "./routes/auth-routes.js";
 
 const app = express();
 
-app.use(cors({ origin: process.env.CORS_ORIGIN || "http://localhost:5173" }));
+const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:5173")
+  .split(",")
+  .map((o) => o.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      const cleanOrigin = origin.replace(/\/+$/, "");
+      if (
+        allowedOrigins.includes(cleanOrigin) ||
+        /^https:\/\/emineergurr-frontend(-[a-z0-9-]+)?\.vercel\.app$/.test(cleanOrigin)
+      ) {
+        return callback(null, true);
+      }
+      return callback(new Error("CORS izin verilmedi"));
+    },
+  })
+);
+
 app.use(express.json());
 
 app.get("/health", (req, res) => {
