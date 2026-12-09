@@ -1,4 +1,4 @@
-import { CampusEvent } from "../../types/campus-event";
+import type { CampusEvent } from "../../types/campus-event";
 import { formatDate } from "../../utils/format-date";
 
 interface EventCardProps {
@@ -15,7 +15,7 @@ function EventCard({ event, onShowDetail }: EventCardProps) {
       <p><strong>Mekan:</strong> {event.location}</p>
       <p><strong>Kontenjan:</strong> {event.capacity} kişi</p>
       <p>{event.description}</p>
-    <button onClick={() => onShowDetail(event.id)}>Detayları Gör</button>
+      <button onClick={() => onShowDetail(event._id)}>Detayları Gör</button>
     </article>
   );
 }

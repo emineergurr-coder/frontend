@@ -1,10 +1,14 @@
 import { useState, useEffect } from "react";
 // @ts-ignore
 import "./App.css";
-import { events as initialEvents } from "./data/events";
 import type { PageName } from "./types/page";
 import type { CampusEvent } from "./types/campus-event";
-import { searchEvents, filterByCategory, findEventById } from "./utils/filter-events";
+import { useAuth } from "./context/AuthContext";
+import { useEvents } from "./context/EventsContext";
+import { registerUser } from "./api/auth-service";
+import { getEventById } from "./api/event-service";
+import { getErrorMessage } from "./api/client";
+import { formatDate } from "./utils/format-date";
 
 import Header from "./components/layout/Header";
 import Navigation from "./components/layout/Navigation";
@@ -16,131 +20,210 @@ import EventDetail from "./components/events/EventDetail";
 import EventForm from "./components/forms/EventForm";
 
 export default function App() {
+  const { user, login } = useAuth();
+  const {
+    events,
+    upcomingEvents,
+    loading,
+    error,
+    fetchEvents,
+    addEvent,
+    editEvent,
+    removeEvent,
+  } = useEvents();
+
   const [page, setPage] = useState<PageName | "forgot">("home");
-  const [eventsList, setEventsList] = useState<CampusEvent[]>(initialEvents);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detailEvent, setDetailEvent] = useState<CampusEvent | undefined>(undefined);
+  const [detailLoading, setDetailLoading] = useState(false);
+
   const [searchText, setSearchText] = useState("");
   const [category, setCategory] = useState<string>("");
 
-  // Başarı bildirim durumları
-  const [registerSuccess, setRegisterSuccess] = useState(false);
-  const [loginSuccess, setLoginSuccess] = useState(false);
-  const [forgotSuccess, setForgotSuccess] = useState(false);
+  const [formSubmitting, setFormSubmitting] = useState(false);
+  const [formApiError, setFormApiError] = useState<string | null>(null);
+  const [adminMessage, setAdminMessage] = useState<string | null>(null);
 
-  // Form alanları (Kayıt Ol)
+  // Kayıt Ol form durumları
   const [regName, setRegName] = useState("");
   const [regEmail, setRegEmail] = useState("");
   const [regPass, setRegPass] = useState("");
   const [regConfirmPass, setRegConfirmPass] = useState("");
   const [regErrors, setRegErrors] = useState<Record<string, string>>({});
+  const [regApiError, setRegApiError] = useState<string | null>(null);
+  const [regSubmitting, setRegSubmitting] = useState(false);
+  const [registerSuccess, setRegisterSuccess] = useState(false);
 
-  // Form alanları (Giriş Yap)
+  // Giriş Yap form durumları
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPass, setLoginPass] = useState("");
   const [loginErrors, setLoginErrors] = useState<Record<string, string>>({});
+  const [loginApiError, setLoginApiError] = useState<string | null>(null);
+  const [loginSubmitting, setLoginSubmitting] = useState(false);
 
-  // Form alanları (Şifre Sıfırlama)
+  // Şifre sıfırlama form durumları
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotErrors, setForgotErrors] = useState<Record<string, string>>({});
+  const [forgotSuccess, setForgotSuccess] = useState(false);
 
   function go(next: PageName | "forgot", id: string | null = null) {
+    if ((next === "admin" || next === "add" || next === "update") && !user) {
+      setPage("login");
+      setLoginApiError("Bu sayfaya erişmek için giriş yapmalısınız.");
+      return;
+    }
+
     setPage(next);
     setSelectedId(id);
     setRegisterSuccess(false);
-    setLoginSuccess(false);
     setForgotSuccess(false);
     setRegErrors({});
     setLoginErrors({});
     setForgotErrors({});
+    setRegApiError(null);
+    setLoginApiError(null);
+    setFormApiError(null);
+    setAdminMessage(null);
   }
 
   useEffect(() => {
     document.title = `Kampüs Etkinlikleri — ${page}`;
   }, [page]);
 
-  // ETKİNLİK SİLME
-  const handleDelete = (id: string) => {
-    if (window.confirm("Bu etkinliği silmek istediğinizden emin misiniz?")) {
-      setEventsList((prev) => prev.filter((e) => e.id !== id));
+  // Sunucu tarafı arama ve kategori filtreleme
+  useEffect(() => {
+    if (page === "events") {
+      const timer = setTimeout(() => {
+        fetchEvents({ search: searchText, category });
+      }, 300);
+      return () => clearTimeout(timer);
+    }
+  }, [page, searchText, category, fetchEvents]);
+
+  // Detay veya güncelleme sayfasında etkinliği API'den taze çek
+  useEffect(() => {
+    if ((page === "detail" || page === "update") && selectedId) {
+      const existing = events.find((e) => e._id === selectedId);
+      if (existing) setDetailEvent(existing);
+
+      setDetailLoading(true);
+      getEventById(selectedId)
+        .then((ev) => setDetailEvent(ev))
+        .catch(() => setDetailEvent(undefined))
+        .finally(() => setDetailLoading(false));
+    }
+  }, [page, selectedId, events]);
+
+  // ETKİNLİK SİLME (API DELETE)
+  const handleDelete = async (id: string) => {
+    if (!window.confirm("Bu etkinliği silmek istediğinizden emin misiniz?")) return;
+    setAdminMessage(null);
+    try {
+      await removeEvent(id);
+      setAdminMessage("Etkinlik başarıyla silindi.");
+    } catch (err) {
+      setAdminMessage(getErrorMessage(err));
     }
   };
 
-  // ETKİNLİK EKLEME VE GÜNCELLEME İŞLEMİ
-  const handleSaveEvent = (data: any) => {
-    if (page === "add") {
-      const newEvent: CampusEvent = {
-        id: String(Date.now()),
-        title: data?.title || "Yeni Etkinlik",
-        date: data?.date || "2026-11-03",
-        category: data?.category || "Diğer",
-        description: data?.description || "",
-        location: data?.location || "Kampüs",
-        time: data?.time || "14:00",
-        ...data,
-      } as CampusEvent;
-
-      setEventsList((prev) => [newEvent, ...prev]);
-    } else if (page === "update" && selectedId) {
-      setEventsList((prev) =>
-        prev.map((item) => (item.id === selectedId ? ({ ...item, ...data } as CampusEvent) : item))
-      );
+  // ETKİNLİK EKLEME VE GÜNCELLEME (API POST / PATCH)
+  const handleSaveEvent = async (data: Omit<CampusEvent, "_id" | "owner">) => {
+    setFormSubmitting(true);
+    setFormApiError(null);
+    try {
+      if (page === "add") {
+        await addEvent(data);
+      } else if (page === "update" && selectedId) {
+        await editEvent(selectedId, data);
+      }
+      go("admin");
+    } catch (err) {
+      setFormApiError(getErrorMessage(err));
+    } finally {
+      setFormSubmitting(false);
     }
-    go("admin");
   };
 
-  // KAYIT OL DOĞRULAMA
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  // KAYIT OL DOĞRULAMA & API POST /auth/register
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const errors: Record<string, string> = {};
+    if (regSubmitting) return;
 
-    if (!regName.trim() || regName.trim().length < 3) {
-      errors.name = "Ad soyad en az 3 karakter olmalı.";
+    const errors: Record<string, string> = {};
+    if (!regName.trim() || regName.trim().length < 2) {
+      errors.name = "Ad soyad en az 2 karakter olmalıdır.";
     }
     if (!regEmail.trim() || !/\S+@\S+\.\S+/.test(regEmail)) {
       errors.email = "Geçerli bir e-posta girin.";
     }
     if (!regPass || regPass.length < 6) {
-      errors.password = "Şifre en az 6 karakter olmalı.";
+      errors.password = "Şifre en az 6 karakter olmalıdır.";
     }
     if (regPass !== regConfirmPass) {
       errors.confirmPassword = "Şifreler eşleşmiyor.";
     }
 
     setRegErrors(errors);
-    setRegisterSuccess(Object.keys(errors).length === 0);
+    if (Object.keys(errors).length > 0) return;
+
+    setRegSubmitting(true);
+    setRegApiError(null);
+    try {
+      await registerUser(regName.trim(), regEmail.trim(), regPass);
+      setRegisterSuccess(true);
+      setRegName("");
+      setRegEmail("");
+      setRegPass("");
+      setRegConfirmPass("");
+    } catch (err) {
+      setRegApiError(getErrorMessage(err));
+    } finally {
+      setRegSubmitting(false);
+    }
   };
 
-  // GİRİŞ YAP DOĞRULAMA
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  // GİRİŞ YAP DOĞRULAMA & API POST /auth/login
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const errors: Record<string, string> = {};
+    if (loginSubmitting) return;
 
+    const errors: Record<string, string> = {};
     if (!loginEmail.trim() || !/\S+@\S+\.\S+/.test(loginEmail)) {
       errors.email = "Geçerli bir e-posta girin.";
     }
     if (!loginPass) {
-      errors.password = "Şifre alanı boş bırakılamaz.";
+      errors.password = "Şifre boş bırakılamaz.";
     }
 
     setLoginErrors(errors);
-    setLoginSuccess(Object.keys(errors).length === 0);
+    if (Object.keys(errors).length > 0) return;
+
+    setLoginSubmitting(true);
+    setLoginApiError(null);
+    try {
+      await login(loginEmail.trim(), loginPass);
+      setLoginEmail("");
+      setLoginPass("");
+      go("admin");
+    } catch (err) {
+      setLoginApiError(getErrorMessage(err));
+    } finally {
+      setLoginSubmitting(false);
+    }
   };
 
   // ŞİFRE SIFIRLAMA DOĞRULAMA
   const handleForgotSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const errors: Record<string, string> = {};
-
     if (!forgotEmail.trim() || !/\S+@\S+\.\S+/.test(forgotEmail)) {
       errors.email = "Geçerli bir e-posta girin.";
     }
-
     setForgotErrors(errors);
     setForgotSuccess(Object.keys(errors).length === 0);
   };
 
-  const selectedEvent = selectedId ? findEventById(eventsList, selectedId) : undefined;
-  const categories = [...new Set(eventsList.map((e) => e.category))];
+  const categories = ["Seminer", "Atölye", "Söyleşi", "Konferans", "Diğer"];
 
   const getInputStyle = (hasError: boolean) => ({
     width: "100%",
@@ -150,7 +233,7 @@ export default function App() {
     backgroundColor: hasError ? "#fff5f5" : "#ffffff",
     borderRadius: "6px",
     outline: "none",
-    fontSize: "0.95rem"
+    fontSize: "0.95rem",
   });
 
   const buttonStyle = {
@@ -162,15 +245,29 @@ export default function App() {
     border: "none",
     borderRadius: "6px",
     fontWeight: "bold" as const,
-    cursor: "pointer"
+    cursor: "pointer",
   };
+
+  const homeList = upcomingEvents.length > 0 ? upcomingEvents.slice(0, 4) : events.slice(0, 4);
 
   return (
     <div>
-      {/* ÜST BAR (TEMİZ BEYAZ KAPLAYICI) */}
+      {/* ÜST BAR */}
       <div style={{ background: "white", borderBottom: "1px solid #e2e8f0" }}>
         <div style={{ maxWidth: "1000px", margin: "0 auto", display: "flex", justifyContent: "space-between", alignItems: "center", paddingRight: "1.5rem" }}>
-          <Header title={page === "admin" ? "Etkinlik Yönetimi" : page === "login" ? "Giriş Yap" : page === "register" ? "Kayıt Ol" : page === "forgot" ? "Şifre Sıfırlama" : "Kampüs Etkinlikleri"} />
+          <Header
+            title={
+              page === "admin"
+                ? "Etkinlik Yönetimi"
+                : page === "login"
+                ? "Giriş Yap"
+                : page === "register"
+                ? "Kayıt Ol"
+                : page === "forgot"
+                ? "Şifre Sıfırlama"
+                : "Kampüs Etkinlikleri"
+            }
+          />
           <Navigation current={page as PageName} onNavigate={(p) => go(p)} />
         </div>
       </div>
@@ -180,7 +277,11 @@ export default function App() {
         {page === "home" && (
           <section>
             <h2>Yaklaşan Etkinlikler</h2>
-            <EventList events={eventsList.slice(0, 4)} onShowDetail={(id) => go("detail", id)} />
+            {loading && <p>Etkinlikler yükleniyor...</p>}
+            {error && <p style={{ color: "#b91c1c" }}>{error}</p>}
+            {!loading && !error && (
+              <EventList events={homeList} onShowDetail={(id) => go("detail", id)} />
+            )}
           </section>
         )}
 
@@ -188,50 +289,123 @@ export default function App() {
         {page === "events" && (
           <section>
             <h2>Tüm Etkinlikler</h2>
-            <EventFilter searchText={searchText} category={category} categories={categories} onSearchChange={setSearchText} onCategoryChange={(cat) => setCategory(cat)} />
-            <p>{eventsList.length} etkinlik listeleniyor.</p>
-            <EventList events={filterByCategory(searchEvents(eventsList, searchText), category as any)} onShowDetail={(id) => go("detail", id)} emptyText="Aramanıza uygun etkinlik bulunamadı." />
+            <EventFilter
+              searchText={searchText}
+              category={category}
+              categories={categories}
+              onSearchChange={setSearchText}
+              onCategoryChange={(cat) => setCategory(cat)}
+            />
+            {loading && <p>Etkinlikler yükleniyor...</p>}
+            {error && <p style={{ color: "#b91c1c" }}>{error}</p>}
+            {!loading && !error && (
+              <>
+                <p>{events.length} etkinlik listeleniyor.</p>
+                <EventList
+                  events={events}
+                  onShowDetail={(id) => go("detail", id)}
+                  emptyText="Aramanıza uygun etkinlik bulunamadı."
+                />
+              </>
+            )}
           </section>
         )}
 
+        {/* ETKİNLİK DETAY SAYFASI */}
+        {page === "detail" && (
+          detailLoading ? (
+            <section className="detay"><p>Detaylar yükleniyor...</p></section>
+          ) : (
+            <EventDetail
+              event={detailEvent}
+              onBack={() => go("events")}
+              onEdit={(id) => go("update", id)}
+            />
+          )
+        )}
+
+        {/* ETKİNLİK EKLE / GÜNCELLE FORMU */}
+        {(page === "add" || page === "update") && (
+          <EventForm
+            mode={page}
+            initialData={page === "update" ? detailEvent : undefined}
+            submitting={formSubmitting}
+            apiError={formApiError}
+            onSubmit={handleSaveEvent}
+          />
+        )}
+
         {/* YÖNETİM (ADMIN) SAYFASI */}
-        {page === "admin" && (
+        {page === "admin" && user && (
           <section className="detay">
-            <button onClick={() => go("add")} style={{ ...buttonStyle, width: "auto", marginBottom: "1.5rem" }}>+ Yeni Etkinlik Ekle</button>
-            <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
-              <thead>
-                <tr style={{ borderBottom: "2px solid #e2e8f0", height: "45px" }}>
-                  <th>Etkinlik</th>
-                  <th>Tarih</th>
-                  <th>Kategori</th>
-                  <th>İşlemler</th>
-                </tr>
-              </thead>
-              <tbody>
-                {eventsList.map((item) => (
-                  <tr key={item.id} style={{ borderBottom: "1px solid #e2e8f0", height: "50px" }}>
-                    <td><strong>{item.title}</strong></td>
-                    <td>{item.date}</td>
-                    <td>{item.category}</td>
-                    <td>
-                      <div style={{ display: "flex", gap: "0.5rem" }}>
-                        <button onClick={() => go("update", item.id)} style={{ padding: "0.3rem 0.6rem" }}>Düzenle</button>
-                        <button onClick={() => handleDelete(item.id)} style={{ background: "#ef4444", color: "white", padding: "0.3rem 0.6rem", border: "none", borderRadius: "4px", cursor: "pointer" }}>Sil</button>
-                      </div>
-                    </td>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}>
+              <button onClick={() => go("add")} style={{ ...buttonStyle, width: "auto", marginTop: 0 }}>
+                + Yeni Etkinlik Ekle
+              </button>
+              <span style={{ fontSize: "0.9rem", color: "#475569" }}>
+                Aktif hesap: <strong>{user.name}</strong> ({user.email})
+              </span>
+            </div>
+
+            {adminMessage && (
+              <div style={{ padding: "0.75rem 1rem", marginBottom: "1rem", border: "1px solid #cbd5e1", backgroundColor: "#f8fafc", borderRadius: "6px" }}>
+                {adminMessage}
+              </div>
+            )}
+
+            {loading ? (
+              <p>Etkinlikler yükleniyor...</p>
+            ) : (
+              <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
+                <thead>
+                  <tr style={{ borderBottom: "2px solid #e2e8f0", height: "45px" }}>
+                    <th>Etkinlik</th>
+                    <th>Tarih</th>
+                    <th>Kategori</th>
+                    <th>İşlemler</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {events.map((item) => {
+                    const ownerId = typeof item.owner === "string" ? item.owner : item.owner?._id;
+                    const isOwner = Boolean(user && ownerId && user._id === ownerId);
+                    return (
+                      <tr key={item._id} style={{ borderBottom: "1px solid #e2e8f0", height: "50px" }}>
+                        <td><strong>{item.title}</strong></td>
+                        <td>{formatDate(item.date)}</td>
+                        <td>{item.category}</td>
+                        <td>
+                          {isOwner ? (
+                            <div style={{ display: "flex", gap: "0.5rem" }}>
+                              <button onClick={() => go("update", item._id)} style={{ padding: "0.3rem 0.6rem" }}>
+                                Düzenle
+                              </button>
+                              <button
+                                onClick={() => handleDelete(item._id)}
+                                style={{ background: "#ef4444", color: "white", padding: "0.3rem 0.6rem", border: "none", borderRadius: "4px", cursor: "pointer" }}
+                              >
+                                Sil
+                              </button>
+                            </div>
+                          ) : (
+                            <span style={{ fontSize: "0.85rem", color: "#94a3b8" }}>Yetkiniz yok</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </section>
         )}
 
         {/* GİRİŞ YAP SAYFASI */}
         {page === "login" && (
           <section className="form" style={{ maxWidth: "450px", margin: "2rem auto" }}>
-            {loginSuccess && (
-              <div style={{ padding: "1rem 1.25rem", marginBottom: "1.5rem", border: "1px solid #65a30d", backgroundColor: "#f7fee7", color: "#3f6212", borderRadius: "8px", fontSize: "1rem" }}>
-                Form geçerli. Gerçek giriş Sprint 10'da eklenecek.
+            {loginApiError && (
+              <div style={{ padding: "0.85rem 1rem", marginBottom: "1.2rem", border: "1px solid #b91c1c", backgroundColor: "#fef2f2", color: "#991b1b", borderRadius: "8px" }}>
+                {loginApiError}
               </div>
             )}
             <h2>Giriş Yap</h2>
@@ -248,11 +422,17 @@ export default function App() {
                 {loginErrors.password && <span style={{ color: "#b91c1c", fontSize: "0.85rem", marginTop: "0.25rem", display: "block" }}>{loginErrors.password}</span>}
               </label>
 
-              <button type="submit" style={buttonStyle}>Giriş Yap</button>
+              <button type="submit" disabled={loginSubmitting} style={buttonStyle}>
+                {loginSubmitting ? "Giriş yapılıyor..." : "Giriş Yap"}
+              </button>
 
               <div style={{ display: "flex", justifyContent: "space-between", marginTop: "0.5rem", fontSize: "0.9rem" }}>
-                <a style={{ color: "#2563eb", cursor: "pointer", textDecoration: "underline" }} onClick={() => go("forgot")}>Şifremi unuttum</a>
-                <a style={{ color: "#2563eb", cursor: "pointer", textDecoration: "underline" }} onClick={() => go("register")}>Kayıt Ol</a>
+                <a style={{ color: "#2563eb", cursor: "pointer", textDecoration: "underline" }} onClick={() => go("forgot")}>
+                  Şifremi unuttum
+                </a>
+                <a style={{ color: "#2563eb", cursor: "pointer", textDecoration: "underline" }} onClick={() => go("register")}>
+                  Hesabın yok mu? Kayıt Ol
+                </a>
               </div>
             </form>
           </section>
@@ -263,7 +443,12 @@ export default function App() {
           <section className="form" style={{ maxWidth: "450px", margin: "2rem auto" }}>
             {registerSuccess && (
               <div style={{ padding: "1rem 1.25rem", marginBottom: "1.5rem", border: "1px solid #65a30d", backgroundColor: "#f7fee7", color: "#3f6212", borderRadius: "8px", fontSize: "1rem" }}>
-                Form geçerli. Gerçek kayıt Sprint 10'da eklenecek.
+                Kayıt başarılı! Şimdi giriş yapabilirsiniz.
+              </div>
+            )}
+            {regApiError && (
+              <div style={{ padding: "0.85rem 1rem", marginBottom: "1.2rem", border: "1px solid #b91c1c", backgroundColor: "#fef2f2", color: "#991b1b", borderRadius: "8px" }}>
+                {regApiError}
               </div>
             )}
             <h2>Kayıt Ol</h2>
@@ -287,15 +472,19 @@ export default function App() {
               </label>
 
               <label>
-                <strong>Şifre (tekrar)</strong>
+                <strong>Şifre Tekrar</strong>
                 <input type="password" value={regConfirmPass} onChange={(e) => setRegConfirmPass(e.target.value)} style={getInputStyle(!!regErrors.confirmPassword)} />
                 {regErrors.confirmPassword && <span style={{ color: "#b91c1c", fontSize: "0.85rem", marginTop: "0.25rem", display: "block" }}>{regErrors.confirmPassword}</span>}
               </label>
 
-              <button type="submit" style={buttonStyle}>Kayıt ol</button>
+              <button type="submit" disabled={regSubmitting} style={buttonStyle}>
+                {regSubmitting ? "Kaydediliyor..." : "Kayıt Ol"}
+              </button>
 
               <div style={{ textAlign: "center", marginTop: "0.5rem", fontSize: "0.9rem" }}>
-                <a style={{ color: "#2563eb", cursor: "pointer", textDecoration: "underline" }} onClick={() => go("login")}>Zaten hesabın var mı? Giriş Yap</a>
+                <a style={{ color: "#2563eb", cursor: "pointer", textDecoration: "underline" }} onClick={() => go("login")}>
+                  Zaten hesabın var mı? Giriş Yap
+                </a>
               </div>
             </form>
           </section>
@@ -304,36 +493,28 @@ export default function App() {
         {/* ŞİFRE SIFIRLAMA SAYFASI */}
         {page === "forgot" && (
           <section className="form" style={{ maxWidth: "450px", margin: "2rem auto" }}>
-            <p style={{ marginBottom: "1rem", color: "#374151" }}>Kayıtlı e-posta adresinizi yazın, şifre yenileme bağlantısı gönderelim.</p>
+            <p style={{ marginBottom: "1rem", color: "#374151" }}>
+              Kayıtlı e-posta adresinizi yazın, şifre yenileme bağlantısı gönderelim.
+            </p>
             {forgotSuccess && (
               <div style={{ padding: "1rem 1.25rem", marginBottom: "1.5rem", border: "1px solid #65a30d", backgroundColor: "#f7fee7", color: "#3f6212", borderRadius: "8px", fontSize: "1rem" }}>
-                Bağlantı {forgotEmail || "emineergurr@gmail.com"} adresine gönderildi (demo).
+                Bağlantı {forgotEmail} adresine gönderildi (demo).
               </div>
             )}
             <form onSubmit={handleForgotSubmit} noValidate style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
               <label>
                 <strong>E-posta</strong>
-                <input type="email" value={forgotEmail} onChange={(e) => setForgotEmail(e.target.value)} placeholder="emineergurr@gmail.com" style={getInputStyle(!!forgotErrors.email)} />
+                <input type="email" value={forgotEmail} onChange={(e) => setForgotEmail(e.target.value)} style={getInputStyle(!!forgotErrors.email)} />
                 {forgotErrors.email && <span style={{ color: "#b91c1c", fontSize: "0.85rem", marginTop: "0.25rem", display: "block" }}>{forgotErrors.email}</span>}
               </label>
               <button type="submit" style={buttonStyle}>Bağlantı gönder</button>
               <div style={{ marginTop: "0.5rem", fontSize: "0.9rem" }}>
-                <a style={{ color: "#2563eb", cursor: "pointer", textDecoration: "underline" }} onClick={() => go("login")}>← Girişe dön</a>
+                <a style={{ color: "#2563eb", cursor: "pointer", textDecoration: "underline" }} onClick={() => go("login")}>
+                  ← Giriş sayfasına dön
+                </a>
               </div>
             </form>
           </section>
-        )}
-
-        {/* ETKİNLİK DETAY SAYFASI */}
-        {page === "detail" && <EventDetail event={selectedEvent} onBack={() => go("events")} onEdit={(id) => go("update", id)} />}
-
-        {/* ETKİNLİK EKLE / GÜNCELLE FORMU */}
-        {(page === "add" || page === "update") && (
-          <EventForm
-            mode={page as "add" | "update"}
-            initialData={selectedEvent}
-            onSubmit={(data) => handleSaveEvent(data || {})}
-          />
         )}
       </main>
 

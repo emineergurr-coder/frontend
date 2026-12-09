@@ -1,5 +1,6 @@
-import { CampusEvent } from "../../types/campus-event";
+import type { CampusEvent } from "../../types/campus-event";
 import { formatDate } from "../../utils/format-date";
+import { useAuth } from "../../context/AuthContext";
 
 interface EventDetailProps {
   event?: CampusEvent;
@@ -8,6 +9,8 @@ interface EventDetailProps {
 }
 
 function EventDetail({ event, onBack, onEdit }: EventDetailProps) {
+  const { user } = useAuth();
+
   if (!event) {
     return (
       <section className="detay">
@@ -16,6 +19,9 @@ function EventDetail({ event, onBack, onEdit }: EventDetailProps) {
       </section>
     );
   }
+
+  const ownerId = typeof event.owner === "string" ? event.owner : event.owner?._id;
+  const isOwner = Boolean(user && ownerId && user._id === ownerId);
 
   return (
     <section className="detay">
@@ -28,7 +34,9 @@ function EventDetail({ event, onBack, onEdit }: EventDetailProps) {
         <h3>Açıklama</h3>
         <p>{event.description}</p>
         <button onClick={onBack}>Listeye dön</button>{" "}
-        <button onClick={() => onEdit(event.id)}>Bu etkinliği güncelle</button>
+        {isOwner && (
+          <button onClick={() => onEdit(event._id)}>Bu etkinliği güncelle</button>
+        )}
       </article>
     </section>
   );

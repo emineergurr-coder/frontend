@@ -1,75 +1,80 @@
 import React, { useState, useEffect } from "react";
-import { CampusEvent } from "../../types/campus-event";
+import type { CampusEvent } from "../../types/campus-event";
+import { apiDateToInput, inputDateToApi } from "../../utils/format-date";
 
 interface EventFormProps {
   mode: "add" | "update";
   initialData?: CampusEvent;
-  onSubmit: (formData: any) => void;
+  submitting?: boolean;
+  apiError?: string | null;
+  onSubmit: (formData: Omit<CampusEvent, "_id" | "owner">) => Promise<void> | void;
 }
 
-function EventForm({ mode, initialData, onSubmit }: EventFormProps) {
+function EventForm({ mode, initialData, submitting = false, apiError, onSubmit }: EventFormProps) {
   const [formData, setFormData] = useState({
     title: "",
     category: "",
     date: "",
     time: "",
     location: "",
-    capacity: "",
+    capacity: "50",
     description: "",
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [submittedData, setSubmittedData] = useState<any | null>(null);
 
   useEffect(() => {
     if (mode === "update" && initialData) {
       setFormData({
         title: initialData.title,
         category: initialData.category,
-        date: initialData.date,
+        date: apiDateToInput(initialData.date),
         time: initialData.time,
         location: initialData.location,
-        capacity: initialData.capacity ? String(initialData.capacity) : "",
+        capacity: initialData.capacity ? String(initialData.capacity) : "50",
         description: initialData.description,
       });
     } else {
-      setFormData({ title: "", category: "", date: "", time: "", location: "", capacity: "", description: "" });
+      setFormData({ title: "", category: "", date: "", time: "", location: "", capacity: "50", description: "" });
     }
     setErrors({});
-    setSubmittedData(null);
   }, [mode, initialData]);
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const newErrors: Record<string, string> = {};
+    if (submitting) return;
 
+    const newErrors: Record<string, string> = {};
     if (formData.title.trim().length < 3) newErrors.title = "Etkinlik adı en az 3 karakter olmalı.";
     if (!formData.category) newErrors.category = "Lütfen bir kategori seçin.";
     if (!formData.date) newErrors.date = "Tarih alanı zorunludur.";
     if (!formData.time) newErrors.time = "Saat alanı zorunludur.";
     if (!formData.location.trim()) newErrors.location = "Yer bilgisi girilmelidir.";
+    if (!formData.capacity || Number(formData.capacity) < 1) newErrors.capacity = "Kontenjan en az 1 olmalıdır.";
 
     setErrors(newErrors);
 
     if (Object.keys(newErrors).length === 0) {
-      const resultObj = {
-        id: mode === "update" && initialData ? initialData.id : "event-new",
+      await onSubmit({
         title: formData.title.trim(),
         category: formData.category,
-        date: formData.date,
+        date: inputDateToApi(formData.date),
         time: formData.time,
         location: formData.location.trim(),
-        capacity: formData.capacity ? Number(formData.capacity) : null,
+        capacity: Number(formData.capacity),
         description: formData.description.trim(),
-      };
-      setSubmittedData(resultObj);
-      onSubmit(resultObj);
+      });
     }
   }
 
   return (
     <section className="form">
       <h2>{mode === "add" ? "Etkinlik Ekle" : "Etkinlik Güncelle"}</h2>
+      {apiError && (
+        <div style={{ padding: "0.75rem 1rem", marginBottom: "1rem", border: "1px solid #b91c1c", backgroundColor: "#fef2f2", color: "#991b1b", borderRadius: "6px" }}>
+          {apiError}
+        </div>
+      )}
       <form onSubmit={handleSubmit} noValidate>
         <div>
           <label htmlFor="title">Etkinlik Adı *</label>
@@ -83,6 +88,8 @@ function EventForm({ mode, initialData, onSubmit }: EventFormProps) {
             <option value="Seminer">Seminer</option>
             <option value="Atölye">Atölye</option>
             <option value="Söyleşi">Söyleşi</option>
+            <option value="Konferans">Konferans</option>
+            <option value="Diğer">Diğer</option>
           </select>
           {errors.category && <span className="hata-mesaji">{errors.category}</span>}
         </div>
@@ -102,18 +109,19 @@ function EventForm({ mode, initialData, onSubmit }: EventFormProps) {
           {errors.location && <span className="hata-mesaji">{errors.location}</span>}
         </div>
         <div>
+          <label htmlFor="capacity">Kontenjan *</label>
+          <input id="capacity" type="number" min={1} value={formData.capacity} onChange={(e) => setFormData({ ...formData, capacity: e.target.value })} />
+          {errors.capacity && <span className="hata-mesaji">{errors.capacity}</span>}
+        </div>
+        <div>
           <label htmlFor="description">Açıklama</label>
           <textarea id="description" rows={4} value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
         </div>
         <br />
-        <button type="submit">{mode === "add" ? "Kaydet" : "Güncelle"}</button>
+        <button type="submit" disabled={submitting}>
+          {submitting ? "Gönderiliyor..." : mode === "add" ? "Kaydet" : "Güncelle"}
+        </button>
       </form>
-      {submittedData && (
-        <div className="basari-kutusu">
-          <p><strong>Etkinlik {mode === "add" ? "oluşturuldu" : "güncellendi"}:</strong></p>
-          <pre>{JSON.stringify(submittedData, null, 2)}</pre>
-        </div>
-      )}
     </section>
   );
 }
